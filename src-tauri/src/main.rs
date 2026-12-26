@@ -1911,10 +1911,10 @@ fn request_xiangqi_game_engine_move(
     if !is_valid_xiangqi_bestmove(&bestmove)
         && xiangqi_game_has_legal_engine_move(controller, turn)?
     {
-        engine.logs.push(format!(
-            "gui: invalid bestmove {:?}; retrying with go depth 3",
-            bestmove
-        ));
+        push_engine_log(
+            &mut engine.logs,
+            format!("gui: invalid bestmove {:?}; retrying with go depth 3", bestmove),
+        );
         send_engine_position(
             &mut engine.runtime.stdin,
             &engine.config.protocol,
@@ -2222,6 +2222,14 @@ fn start_xiangqi_analysis(
         let mut process_guard = process_arc
             .lock()
             .map_err(|_| "analysis process unavailable".to_string())?;
+
+        if process_guard.has_exited() {
+            drop(process_guard);
+            processes.remove(&key);
+            let process = spawn_xiangqi_analysis_process(window, request)?;
+            processes.insert(key, process);
+            return Ok(());
+        }
 
         if process_guard.engine.path == request.engine.path
             && process_guard.engine.protocol == request.engine.protocol
@@ -2739,8 +2747,13 @@ fn main() {
             Ok(())
         })
         .manage(AppState::default())
-        .run(tauri::generate_context!())
-        .expect("error while running cn-croissant");
+        .build(tauri::generate_context!())
+        .expect("error while building cn-croissant")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                shutdown_all_engines(&app.state::<AppState>());
+            }
+        });
 }
 
 fn store_path(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
@@ -2877,12 +2890,23 @@ struct XiangqiAnalysisProcess {
     logs: Vec<String>,
     running: bool,
     waiting_for_stopped_bestmove: bool,
+    exited: bool,
+    killed: bool,
     started_at: Instant,
     last_depth: u32,
     last_emit_at: Instant,
 }
 
 impl XiangqiAnalysisProcess {
+    fn has_exited(&mut self) -> bool {
+        if !self.exited && matches!(self.child.try_wait(), Ok(Some(_))) {
+            self.exited = true;
+            self.running = false;
+            self.waiting_for_stopped_bestmove = false;
+        }
+        self.exited
+    }
+
     fn is_same_request(&self, request: &AnalyzeRequest) -> bool {
         self.fen == request.fen
             && self.moves == request.moves
@@ -2939,6 +2963,9 @@ impl XiangqiAnalysisProcess {
     }
 
     fn stop(&mut self) -> Result<(), String> {
+        if self.has_exited() {
+            return Ok(());
+        }
         if self.running {
             send_engine_line(&mut self.stdin, "stop", &mut self.logs)?;
             self.running = false;
@@ -2948,8 +2975,13 @@ impl XiangqiAnalysisProcess {
     }
 
     fn kill(&mut self) {
+        self.exited = true;
+        self.killed = true;
+        self.running = false;
+        self.waiting_for_stopped_bestmove = false;
         let _ = send_engine_line(&mut self.stdin, "quit", &mut self.logs);
         let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -3002,6 +3034,8 @@ fn spawn_xiangqi_analysis_process(
         logs,
         running: false,
         waiting_for_stopped_bestmove: false,
+        exited: false,
+        killed: false,
         started_at: Instant::now(),
         last_depth: 0,
         last_emit_at: Instant::now(),
@@ -3038,7 +3072,7 @@ fn read_xiangqi_analysis_loop(
             Ok(process) => process,
             Err(_) => break,
         };
-        process.logs.push(format!("engine: {}", line));
+        process.push_log(format!("engine: {}", line));
 
         if let Some(bestmove) = parse_bestmove(&line) {
             if process.waiting_for_stopped_bestmove {
@@ -3082,6 +3116,23 @@ fn read_xiangqi_analysis_loop(
         emit_xiangqi_process_update(&window, &process, progress, false);
         process.last_depth = depth;
         process.last_emit_at = Instant::now();
+    }
+
+    // stdout closed: the engine exited or crashed. Make sure the UI is not left
+    // waiting forever for a bestmove that will never arrive.
+    if let Ok(mut process) = process.lock() {
+        let was_killed = process.killed;
+        let was_running = process.running || process.waiting_for_stopped_bestmove;
+        process.exited = true;
+        process.running = false;
+        process.waiting_for_stopped_bestmove = false;
+        if !was_killed {
+            process.push_log("gui: engine process exited unexpectedly".to_string());
+            if was_running {
+                let progress = xiangqi_process_progress(&process);
+                emit_xiangqi_process_update(&window, &process, progress, true);
+            }
+        }
     }
 }
 
@@ -3259,7 +3310,7 @@ fn send_engine_line(
     line: &str,
     logs: &mut Vec<String>,
 ) -> Result<(), String> {
-    logs.push(format!("gui: {}", line));
+    push_engine_log(logs, format!("gui: {}", line));
     writeln!(stdin, "{}", line).map_err(|error| error.to_string())?;
     stdin.flush().map_err(|error| error.to_string())
 }
@@ -3289,8 +3340,67 @@ fn read_line(engine: &mut EngineRuntime, logs: &mut Vec<String>) -> Result<Strin
         return Err("engine exited".to_string());
     }
     let line = line.trim().to_string();
-    logs.push(format!("engine: {}", line));
+    push_engine_log(logs, format!("engine: {}", line));
     Ok(line)
+}
+
+/// Maximum number of engine log lines kept in memory per engine.
+const MAX_ENGINE_LOG_LINES: usize = 2000;
+
+/// Append an engine log line, trimming the oldest entries once the buffer grows
+/// past the limit (with some slack so trimming is amortised).
+fn push_engine_log(logs: &mut Vec<String>, line: String) {
+    logs.push(line);
+    if logs.len() > MAX_ENGINE_LOG_LINES + MAX_ENGINE_LOG_LINES / 4 {
+        let excess = logs.len() - MAX_ENGINE_LOG_LINES;
+        logs.drain(..excess);
+    }
+}
+
+impl XiangqiAnalysisProcess {
+    fn push_log(&mut self, line: String) {
+        push_engine_log(&mut self.logs, line);
+    }
+}
+
+/// Kill every engine process owned by the app (analysis engines and game engines).
+fn shutdown_all_engines(state: &AppState) {
+    if let Ok(mut processes) = state.xiangqi_analysis_processes.lock() {
+        for (_, process) in processes.drain() {
+            if let Ok(mut process) = process.lock() {
+                process.kill();
+            }
+        }
+    }
+
+    let games: Vec<_> = match state.xiangqi_games.lock() {
+        Ok(mut games) => games.drain().map(|(_, game)| game).collect(),
+        Err(_) => Vec::new(),
+    };
+    for controller in games {
+        // The game loop may hold the controller while an engine is thinking;
+        // retry briefly instead of blocking application exit.
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            if let Ok(mut ctrl) = controller.try_lock() {
+                ctrl.shutdown = true;
+                for pid in [ctrl.white_engine_pid, ctrl.black_engine_pid].into_iter().flatten() {
+                    kill_process_by_pid(pid);
+                }
+                if let Some(engine) = ctrl.white_engine.as_mut() {
+                    engine.quit();
+                }
+                if let Some(engine) = ctrl.black_engine.as_mut() {
+                    engine.quit();
+                }
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 fn parse_bestmove(line: &str) -> Option<String> {
@@ -3692,6 +3802,20 @@ mod xiangqi_rule_and_book_tests {
             .iter()
             .map(|uci| game_move(&mut position, uci))
             .collect()
+    }
+
+    #[test]
+    fn engine_log_buffer_is_capped() {
+        let mut logs = Vec::new();
+        for index in 0..(MAX_ENGINE_LOG_LINES * 3) {
+            push_engine_log(&mut logs, format!("engine: line {}", index));
+            assert!(logs.len() <= MAX_ENGINE_LOG_LINES + MAX_ENGINE_LOG_LINES / 4);
+        }
+        assert_eq!(
+            logs.last().map(String::as_str),
+            Some(format!("engine: line {}", MAX_ENGINE_LOG_LINES * 3 - 1).as_str())
+        );
+        assert!(logs.len() >= MAX_ENGINE_LOG_LINES);
     }
 
     #[test]

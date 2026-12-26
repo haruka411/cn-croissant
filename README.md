@@ -7,6 +7,10 @@ cn-croissant 是一个中国象棋的GUI工具，目标是提供棋局管理、�
 
 本项目使用 Tauri、React 构建，并在开发过程大量使用 Codex + GPT-5.5 实现、迁移和重构。
 
+## 发布打包约定
+
+Windows 面向用户的 release zip 包统一命名为 `cn-croissant-win-release.zip`，zip 文件名不附加版本号；版本信息以应用版本、提交、标签和 release 说明为准。打包内容为 `cn-croissant.exe`、`engine/`、`sound/`、`LICENSE`、`README.md`、`README.en.md`，统一放在 `cn-croissant-win-release/` 目录下。
+
 ## 项目状态
 
 核心闭环已可用：象棋规则核心、SVG 交叉点棋盘、中文/WXF/坐标记谱、引擎实时分析（Pikafish 内置）、人机/人人/机机对弈、结果裁决都是为象棋重写的真实实现，并有测试覆盖。

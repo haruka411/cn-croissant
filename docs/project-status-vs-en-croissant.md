@@ -1,6 +1,6 @@
 # cn-croissant 项目状态与代码审查
 
-更新日期：2026-06-30
+更新日期：2026-12-26
 
 本文基于代码审查（规则核心、记谱、引擎分析、棋谱库、棋盘 UI、对弈、训练六大模块）和当前构建验证编写，目标是给出**经代码验证**的真实完成度，而不是"代码是否存在"。当前验证包括前端测试（9 个测试文件 / 68 个用例通过）、Rust 后端测试（6 个用例通过）和 `pnpm build` release 构建通过。
 
@@ -21,7 +21,7 @@ cn-croissant 在 [En Croissant](https://github.com/franciscoBSalgueiro/en-croiss
 | 模块 | 完成度 | 状态依据 |
 | --- | --- | --- |
 | 象棋规则核心 `xiangqi.ts` | ~90% | 走法/将军/送将过滤正确，有测试 |
-| 记谱 `notation.ts` | ~80% | 中文/WXF/坐标三格式双向，变着导出缺失 |
+| 记谱 `notation.ts` | ~85% | 中文/WXF/坐标三格式双向，生成器已统一；变着导出缺失 |
 | 结果裁决 `store.tsx` / `rules.ts` | ~75% | 将死/困毙/120 半回合自然和/三次重复/单方长将真实；未实现不同棋规切换 |
 | 局面评估 `evaluation.ts` | ~95% | 完整、有测试 |
 | 持久化 `persistence.ts` | ~90% | sessionStorage 往返可用 |
@@ -32,7 +32,7 @@ cn-croissant 在 [En Croissant](https://github.com/franciscoBSalgueiro/en-croiss
 | 信息面板 `XiangqiInfoPanel.tsx` | ~95% | 象棋化彻底 |
 | 设置/棋子选择 `PiecesSelect.tsx` | ~92% | 内置主题、自定义 SVG/PNG、70%–200% 缩放可用，仍有少量国象专属设置项 |
 | 引擎分析链路 | ~80% | 前端→Rust→引擎全链路贯通可用 |
-| 引擎进程管理 | ~55% | 有泄漏、孤儿进程、崩溃无恢复 |
+| 引擎进程管理 | ~65% | 退出统一清理、崩溃通知、自动重启、日志上限已补；stderr 诊断与心跳仍缺 |
 | 目录扫描 + 持久化索引 | ~85% | IndexedDB 索引**已实现** |
 | PGN 解析/搜索/打开 | ~80% | 真实可用 |
 | 云库 chessdb | ~80% | 链路真实，含缓存/超时/防注入 |
@@ -53,7 +53,8 @@ cn-croissant 在 [En Croissant](https://github.com/franciscoBSalgueiro/en-croiss
 
 已知瑕疵：
 
-- 中文记谱有两套独立生成器——`xiangqi.ts` 的 `moveToText`（无"前/中/后"消歧，叠线子记谱会有歧义）和 `notation.ts` 的 `formatRelativeMove`（正确）。存进着法节点的是前者，导出用后者，两处不一致。建议统一到 `formatRelativeMove`。
+- 中文记谱生成器已统一（v0.1.6）：`moveToText` 现在复用原 `notation.ts` 的 `formatRelativeMove`（该实现已移入 `xiangqi.ts` 并导出，`notation.ts` 不再保留重复实现），着法节点的 `san` 与导出结果同源。
+- 跨纵线多兵消歧已实现（v0.1.6）：两条以上纵线同时存在叠兵时，按「先右后左、再前后」编号为一兵、二兵、三兵……，导入时同样识别。
 
 ### 2. 棋盘渲染（~90%）
 
@@ -166,13 +167,13 @@ db/（整目录）  engine/（process.rs / uci.rs / types.rs，上游成熟的�
 
 按影响排序：
 
-1. **中文记谱双实现不一致**：`moveToText` 缺消歧，叠线子记谱有歧义（`xiangqi.ts` vs `notation.ts`）。
-2. **引擎进程泄漏 / 孤儿进程风险**：分析和对弈引擎的生命周期仍集中在 `main.rs`，退出、崩溃、切换时需要更明确的 kill / cleanup / 错误回传。
-3. **引擎崩溃恢复不足**：reader 线程在 EOF/出错时的 UI 反馈和 stderr 诊断仍需加强，避免前端永久 loading。
+1. **中文记谱双实现不一致**：`moveToText` 缺消歧，叠线子记谱有歧义（`xiangqi.ts` vs `notation.ts`）。**已修复（v0.1.6）**。
+2. **引擎进程泄漏 / 孤儿进程风险**：分析和对弈引擎的生命周期仍集中在 `main.rs`。**已加固（v0.1.6）**：退出钩子统一杀掉全部常驻引擎；`kill()` 等待子进程回收；检测到已退出引擎时自动重启。
+3. **引擎崩溃恢复不足**：**已部分修复（v0.1.6）**：stdout 关闭时置 `running=false` 并推送 finished 事件，避免前端永久 loading。stderr 诊断仍待补。
 4. **DatabasePanel React key 冲突**：同一文件多局用 `key={game.path}`，多局会重复 key 且高亮串味（应用 `game.id`）。
 5. **CBL 元数据提取不稳定**：CCBridge 二进制库仍未完整解析，作者/简介/单局记录可靠性不足。
 6. **内置 Pikafish 选型固定取兼容变体**，未做 CPU 特性探测选最快二进制。
-7. **引擎日志无上限累积**：每 200ms 全量 clone + 序列化 + IPC 回传，无限分析下是内存/性能隐患。
+7. **引擎日志无上限累积**：**已修复（v0.1.6）**：日志改为环形上限（每引擎 2000 行）。每 200ms 全量 clone + IPC 的开销仍在。
 8. **不同棋规裁决未实现**：当前只保留统一基础裁决；AsianRule / ChineseRule / SkyRule / ComputerRule / YitianRule 不应在 GUI 中出现，直到整体规则逻辑真正实现。
 
 ## 主要优化方向

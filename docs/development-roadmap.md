@@ -1,6 +1,6 @@
 # cn-croissant 后续开发计划
 
-更新日期：2026-06-30
+更新日期：2026-12-26
 
 本文基于 [项目状态与代码审查](./project-status-vs-en-croissant.md) 的结论编写，只列尚未完成、被禁用、有正确性问题或需要重构的任务。已可用的棋盘、走法、记谱、引擎实时分析、对弈、时钟、悔棋、PGN 浏览、IndexedDB 索引、云库候选、对弈开局库查询等不再作为计划项重复列入。
 
@@ -27,10 +27,10 @@ zip 文件名不附加版本号，版本信息以应用版本、提交、标签�
 
 任务：
 
-- **统一中文记谱生成器**：着法节点的 `san` 改用 `notation.ts` 的 `formatRelativeMove`，废弃 `xiangqi.ts` 中缺消歧的 `moveToText`，修复叠线子记谱歧义。
+- **统一中文记谱生成器**（v0.1.6 已完成）：着法节点 `san` 与导出共用同一套 `formatRelativeMove`，并补上跨纵线多兵消歧。
 - **不要暴露未完成的棋规切换**：当前 GUI 只保留统一基础裁决（将死、困毙、120 半回合自然和、三次同局面和、单方长将判负）。若后续实现 AsianRule / ChineseRule / SkyRule / ComputerRule / YitianRule，必须先参考可靠实现并完成整体裁决逻辑，不得再用零散长将/长捉参数冒充规则差异。
-- **修 DatabasePanel React key 冲突**：`key={game.path}` → `key={game.id}`，选中判定同步改 `game.id`。
-- 为规则核心继续补边界测试：多兵同线消歧、复杂重复局面、起始 FEN 非标准半回合数等。
+- **修 DatabasePanel React key 冲突**（已完成）：`key={game.path}` → `key={game.id}`，选中判定同步改 `game.id`。
+- 为规则核心继续补边界测试（v0.1.6 已完成一部分）：已覆盖多兵同线与跨纵线消歧、牵制子、象眼与河界、炮架、起始 FEN 非标准半回合数；复杂重复局面仍待补。
 
 验收：
 
@@ -44,9 +44,9 @@ zip 文件名不附加版本号，版本信息以应用版本、提交、标签�
 任务：
 
 - `stop_analysis` 区分"暂停"与"卸载"：卸载时 `kill()` 进程并从 map 移除。
-- 实现 `kill_engines` 实体，在应用退出钩子统一杀掉全部常驻引擎，避免 Pikafish 孤儿进程。
-- 引擎崩溃恢复：reader 线程在 EOF/出错时置 `running=false` 并发送带错误的 finished 事件；保留 stderr 用于诊断；可加 isready 心跳/超时 watchdog。
-- 引擎日志加环形缓冲上限，停止每 200ms 全量 clone + IPC 回传。
+- 实现 `kill_engines` 实体，在应用退出钩子统一杀掉全部常驻引擎，避免 Pikafish 孤儿进程。（v0.1.6 已完成：退出钩子 `shutdown_all_engines`）
+- 引擎崩溃恢复：reader 线程在 EOF/出错时置 `running=false` 并发送带错误的 finished 事件（v0.1.6 已完成）；保留 stderr 用于诊断、可加 isready 心跳/超时 watchdog（待做）。
+- 引擎日志加环形缓冲上限（v0.1.6 已完成，每引擎 2000 行）；停止每 200ms 全量 clone + IPC 回传（待做）。
 - 内置 Pikafish 按 CPU 特性（avx2/bmi2/vnni512）选最快二进制，而非固定取第一个兼容版。
 - UCCI 的 MultiPV 下发语法与 Threads/Hash 风格对齐。
 

@@ -144,6 +144,48 @@ describe("xiangqi notation", () => {
         expect(getNodeAtPath(parsed.root, [0]).move).toBe("e5f5");
     });
 
+    it("numbers pawns across files right-to-left then front-to-rear", () => {
+        const fen = "4k4/9/9/4P1P2/4P1P2/9/9/9/9/4K4 w - - 0 1";
+        const position = parseFen(fen);
+
+        expect(formatXiangqiMove(position, parseUciMove("g6g7")!, "chinese")).toBe("一兵进一");
+        expect(formatXiangqiMove(position, parseUciMove("g5h5")!, "chinese")).toBe("二兵平二");
+        expect(formatXiangqiMove(position, parseUciMove("e6e7")!, "chinese")).toBe("三兵进一");
+        expect(formatXiangqiMove(position, parseUciMove("e5d5")!, "chinese")).toBe("四兵平六");
+        expect(formatXiangqiMove(position, parseUciMove("e5d5")!, "wxf")).toBe("4P=6");
+
+        for (const [text, uci] of [
+            ["一兵进一", "g6g7"],
+            ["二兵平二", "g5h5"],
+            ["三兵进一", "e6e7"],
+            ["四兵平六", "e5d5"],
+        ]) {
+            const parsed = parseGameNotation(`[FEN "${fen}"]\n\n1. ${text}`);
+            expect(getNodeAtPath(parsed.root, [0]).move).toBe(uci);
+        }
+    });
+
+    it("round-trips black pawns stacked on two files", () => {
+        const fen = "4k4/9/9/9/9/9/2p1p4/2p1p4/9/4K4 b - - 0 1";
+        const position = parseFen(fen);
+        for (const uci of ["c2c1", "c3b3", "e2e1", "e3f3"]) {
+            const text = formatXiangqiMove(position, parseUciMove(uci)!, "chinese");
+            const parsed = parseGameNotation(`[FEN "${fen}"]\n\n1... ${text}`);
+            expect(getNodeAtPath(parsed.root, [0]).move).toBe(uci);
+        }
+    });
+
+    it("stores the same Chinese text on move nodes as the exporter", () => {
+        let position = parseFen("3k5/9/9/9/R8/9/R8/9/9/4K4 w - - 0 1");
+        for (const uci of ["a5b5", "d9d8", "a3a8"]) {
+            const move = parseUciMove(uci)!;
+            const expected = formatXiangqiMove(position, move, "chinese");
+            const result = applyMove(position, move);
+            expect(result.san.replace(/\+$/, "")).toBe(expected);
+            position = result.position;
+        }
+    });
+
     it("creates and persists tab state from notation", () => {
         const state = createXiangqiStateFromNotation(
             `[Event "Persisted"]\n[Red "A"]\n[Black "B"]\n\n1. h0g2`,

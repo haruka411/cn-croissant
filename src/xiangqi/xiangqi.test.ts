@@ -46,6 +46,48 @@ describe("xiangqi rules", () => {
         expect(isInCheck(position, "black")).toBe(true);
     });
 
+    function uciMoves(fen: string): string[] {
+        return legalMoves(parseFen(fen)).map((move) => `${move.from}${move.to}`);
+    }
+
+    it("keeps a piece pinned between the two generals on the file", () => {
+        const moves = uciMoves("4k4/9/9/9/9/9/9/9/4R4/4K4 w - - 0 1");
+        expect(moves).toContain("e1e5");
+        expect(moves).not.toContain("e1d1");
+        expect(moves).not.toContain("e1f1");
+    });
+
+    it("stops elephants at the river and on a blocked eye", () => {
+        const moves = uciMoves("3k5/9/9/9/9/4B4/3P5/9/9/4K4 w - - 0 1");
+        expect(moves).toContain("e4g2");
+        expect(moves).not.toContain("e4c2");
+        expect(moves).not.toContain("e4c6");
+        expect(moves).not.toContain("e4g6");
+    });
+
+    it("requires exactly one screen for cannon captures", () => {
+        const moves = uciMoves("3k5/9/9/9/9/C1p2r3/9/9/9/4K4 w - - 0 1");
+        expect(moves).toContain("a4b4");
+        expect(moves).toContain("a4f4");
+        expect(moves).not.toContain("a4c4");
+        expect(moves).not.toContain("a4d4");
+        expect(moves).not.toContain("a4e4");
+    });
+
+    it("keeps non-standard halfmove and fullmove counters from the start FEN", () => {
+        const fen = "3k5/9/9/9/9/9/9/9/9/4K4 w - - 37 12";
+        const start = parseFen(fen);
+        expect(makeFen(start)).toBe(fen);
+
+        const afterRed = applyMove(start, parseUciMove("e0e1")!).position;
+        expect(afterRed.halfmove).toBe(38);
+        expect(afterRed.fullmove).toBe(12);
+
+        const afterBlack = applyMove(afterRed, parseUciMove("d9d8")!).position;
+        expect(afterBlack.halfmove).toBe(39);
+        expect(afterBlack.fullmove).toBe(13);
+    });
+
     it("applies a legal move and switches turn", () => {
         const position = parseFen(INITIAL_XIANGQI_FEN);
         const move = parseUciMove("h0g2");

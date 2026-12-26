@@ -583,57 +583,181 @@ export function moveToText(
     _captured: XiangqiPiece | null = position.board.get(move.to) ?? null,
     check = false,
 ): string {
+    return `${formatRelativeMove(position, move, "chinese")}${check ? "+" : ""}`;
+}
+
+export type RelativeNotationFormat = "wxf" | "chinese";
+
+export type RelativeSourceSelector = {
+    kind: "front" | "middle" | "rear" | "ordinal";
+    ordinal?: number;
+};
+
+/**
+ * Single source of truth for Chinese / WXF relative move notation.
+ * Used both for move-node text (applyMove) and for notation export.
+ */
+export function formatRelativeMove(
+    position: XiangqiPosition,
+    move: XiangqiMove,
+    format: RelativeNotationFormat,
+): string {
     const piece = position.board.get(move.from);
     if (!piece) return makeUciMove(move);
+
     const origin = coords(move.from);
     const dest = coords(move.to);
-    const forwardDelta = piece.color === "red" ? dest.rank - origin.rank : origin.rank - dest.rank;
-    let op: "进" | "退" | "平";
+    const color = piece.color;
+    const forwardDelta = color === "red" ? dest.rank - origin.rank : origin.rank - dest.rank;
+    const sourceNumber = notationFileNumber(origin.file, color);
+    let op: "+" | "-" | "=";
     let targetNumber: number;
 
     if (origin.rank === dest.rank) {
-        op = "平";
-        targetNumber = notationFileNumber(dest.file, piece.color);
+        op = "=";
+        targetNumber = notationFileNumber(dest.file, color);
     } else if (piece.role === "horse" || piece.role === "elephant" || piece.role === "advisor") {
-        op = forwardDelta > 0 ? "进" : "退";
-        targetNumber = notationFileNumber(dest.file, piece.color);
+        op = forwardDelta > 0 ? "+" : "-";
+        targetNumber = notationFileNumber(dest.file, color);
     } else {
-        op = forwardDelta > 0 ? "进" : "退";
+        op = forwardDelta > 0 ? "+" : "-";
         targetNumber = Math.abs(forwardDelta);
     }
 
-    const prefix = disambiguatedPrefix(position, move.from, piece.role, piece.color);
-    const label = CHINESE_NOTATION_LABELS[piece.color][piece.role];
-    const source = prefix
-        ? `${prefix}${label}`
-        : `${label}${formatNotationNumber(notationFileNumber(origin.file, piece.color), piece.color)}`;
+    const selector = sourceSelectorFor(position, move.from, piece.role, color);
 
-    return `${source}${op}${formatNotationNumber(targetNumber, piece.color)}${check ? "+" : ""}`;
+    if (format === "wxf") {
+        const source = selector
+            ? `${selector.kind === "ordinal" ? String(selector.ordinal) : WXF_SELECTOR_LABELS[selector.kind]}${WXF_ROLE_LABELS[piece.role]}`
+            : `${WXF_ROLE_LABELS[piece.role]}${sourceNumber}`;
+        return `${source}${op}${targetNumber}`;
+    }
+
+    const label = CHINESE_NOTATION_LABELS[color][piece.role];
+    const source = selector
+        ? `${
+              selector.kind === "ordinal"
+                  ? formatNotationNumber(selector.ordinal ?? 1, color)
+                  : CHINESE_SELECTOR_LABELS[selector.kind]
+          }${label}`
+        : `${label}${formatNotationNumber(sourceNumber, color)}`;
+    return `${source}${CHINESE_OP_LABELS[op]}${formatNotationNumber(targetNumber, color)}`;
 }
 
-function disambiguatedPrefix(
+/** Sort squares front-to-rear from the perspective of `color`. */
+export function sortFrontToRear(squares: Square[], color: XiangqiColor): Square[] {
+    return [...squares].sort((a, b) => {
+        const rankA = coords(a).rank;
+        const rankB = coords(b).rank;
+        return color === "red" ? rankB - rankA : rankA - rankB;
+    });
+}
+
+/**
+ * Files (as front-to-rear square lists) holding more than one piece of the given
+ * role/color, ordered right-to-left from the mover's perspective.
+ */
+export function ambiguousSourceGroups(
+    squares: Iterable<Square>,
+    color: XiangqiColor,
+): Square[][] {
+    const byFile = new Map<number, Square[]>();
+    for (const sq of squares) {
+        const file = coords(sq).file;
+        byFile.set(file, [...(byFile.get(file) ?? []), sq]);
+    }
+    return [...byFile.entries()]
+        .filter(([, list]) => list.length > 1)
+        .sort(([a], [b]) => notationFileNumber(a, color) - notationFileNumber(b, color))
+        .map(([, list]) => sortFrontToRear(list, color));
+}
+
+function sourceSelectorFor(
     position: XiangqiPosition,
     from: Square,
     role: XiangqiRole,
     color: XiangqiColor,
-): string | null {
-    const file = coords(from).file;
-    const sameFile = [...position.board.entries()]
-        .filter(([sq, p]) => p.color === color && p.role === role && coords(sq).file === file)
+): RelativeSourceSelector | null {
+    const same = [...position.board.entries()]
+        .filter(([, p]) => p.color === color && p.role === role)
         .map(([sq]) => sq);
-    if (sameFile.length <= 1) return null;
-    // Sort front-to-rear: red = descending rank, black = ascending rank
-    const sorted = sameFile.sort((a, b) =>
-        color === "red" ? coords(b).rank - coords(a).rank : coords(a).rank - coords(b).rank,
-    );
-    const index = sorted.indexOf(from);
-    const count = sorted.length;
-    if (count === 2) return index === 0 ? "前" : "后";
-    if (count === 3) return index === 0 ? "前" : index === 1 ? "中" : "后";
-    if (index === 0) return "前";
-    if (index === count - 1) return "后";
-    return CHINESE_NOTATION_NUMBERS[index + 1] ?? String(index + 1);
+    const groups = ambiguousSourceGroups(same, color);
+    const group = groups.find((candidate) => candidate.includes(from));
+    if (!group) return null;
+
+    // Pawns stacked on two or more files: number them right-to-left, then front-to-rear
+    // (一兵、二兵、三兵…), as in the Chinese Xiangqi competition rules.
+    if (role === "pawn" && groups.length > 1) {
+        return { kind: "ordinal", ordinal: groups.flat().indexOf(from) + 1 };
+    }
+
+    const index = group.indexOf(from);
+    const count = group.length;
+    if (count === 2) return { kind: index === 0 ? "front" : "rear" };
+    if (count === 3) {
+        if (index === 0) return { kind: "front" };
+        if (index === 1) return { kind: "middle" };
+        return { kind: "rear" };
+    }
+    if (index === 0) return { kind: "front" };
+    if (index === count - 1) return { kind: "rear" };
+    return { kind: "ordinal", ordinal: index + 1 };
 }
+
+/** Resolve a relative source selector (前/中/后/二…) to candidate squares. */
+export function resolveSourceSelector(
+    squares: Square[],
+    selector: RelativeSourceSelector,
+    role: XiangqiRole,
+    color: XiangqiColor,
+): Square[] {
+    const groups = ambiguousSourceGroups(squares, color);
+    if (role === "pawn" && groups.length > 1 && selector.kind === "ordinal") {
+        const square = groups.flat()[(selector.ordinal ?? 0) - 1];
+        return square ? [square] : [];
+    }
+
+    const result: Square[] = [];
+    for (const sorted of groups) {
+        if (selector.kind === "front") result.push(sorted[0]);
+        if (selector.kind === "rear") result.push(sorted[sorted.length - 1]);
+        if (selector.kind === "middle" && sorted.length % 2 === 1)
+            result.push(sorted[Math.floor(sorted.length / 2)]);
+        if (selector.kind === "ordinal" && selector.ordinal) {
+            const square = sorted[selector.ordinal - 1];
+            if (square) result.push(square);
+        }
+    }
+    return result;
+}
+
+const WXF_ROLE_LABELS: Record<XiangqiRole, string> = {
+    king: "K",
+    advisor: "A",
+    elephant: "E",
+    horse: "H",
+    rook: "R",
+    cannon: "C",
+    pawn: "P",
+};
+
+const WXF_SELECTOR_LABELS: Record<"front" | "middle" | "rear", string> = {
+    front: "+",
+    middle: ".",
+    rear: "-",
+};
+
+const CHINESE_SELECTOR_LABELS: Record<"front" | "middle" | "rear", string> = {
+    front: "前",
+    middle: "中",
+    rear: "后",
+};
+
+const CHINESE_OP_LABELS: Record<"+" | "-" | "=", string> = {
+    "+": "进",
+    "-": "退",
+    "=": "平",
+};
 
 const CHINESE_NOTATION_LABELS: Record<XiangqiColor, Record<XiangqiRole, string>> = {
     red: {

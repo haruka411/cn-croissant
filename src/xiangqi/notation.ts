@@ -2,6 +2,7 @@ import {
     applyMove,
     coords,
     createRootNode,
+    formatRelativeMove,
     getNodeAtPath,
     INITIAL_XIANGQI_FEN,
     legalDests,
@@ -9,7 +10,9 @@ import {
     makeUciMove,
     parseFen,
     parseUciMove,
+    resolveSourceSelector,
     traverseMainline,
+    type RelativeSourceSelector,
     type GameNode,
     type SavedGame,
     type Square,
@@ -85,186 +88,6 @@ export function formatXiangqiMove(
 ): string {
     if (format === "coordinate") return makeUciMove(move);
     return formatRelativeMove(position, move, format);
-}
-
-function formatRelativeMove(
-    position: XiangqiPosition,
-    move: XiangqiMove,
-    format: Exclude<NotationMoveFormat, "coordinate">,
-): string {
-    const piece = position.board.get(move.from);
-    if (!piece) return makeUciMove(move);
-
-    const origin = coords(move.from);
-    const dest = coords(move.to);
-    const color = piece.color;
-    const sourceLabel = disambiguatedSourceLabel(position, move.from, piece.role, color, format);
-    const forwardDelta = color === "red" ? dest.rank - origin.rank : origin.rank - dest.rank;
-    const sourceNumber = fileToNumber(origin.file, color);
-    let op: "+" | "-" | "=";
-    let targetNumber: number;
-
-    if (origin.rank === dest.rank) {
-        op = "=";
-        targetNumber = fileToNumber(dest.file, color);
-    } else if (piece.role === "horse" || piece.role === "elephant" || piece.role === "advisor") {
-        op = forwardDelta > 0 ? "+" : "-";
-        targetNumber = fileToNumber(dest.file, color);
-    } else {
-        op = forwardDelta > 0 ? "+" : "-";
-        targetNumber = Math.abs(forwardDelta);
-    }
-
-    if (format === "wxf") {
-        return `${sourceLabel ?? `${WXF_ROLE_LABELS[piece.role]}${sourceNumber}`}${op}${targetNumber}`;
-    }
-
-    return `${
-        sourceLabel ??
-        `${CHINESE_ROLE_LABELS[color][piece.role]}${formatChineseNumber(sourceNumber, color)}`
-    }${CHINESE_OP_LABELS[op]}${formatChineseNumber(targetNumber, color)}`;
-}
-
-function fileToNumber(file: number, color: XiangqiColor): number {
-    return color === "red" ? 9 - file : file + 1;
-}
-
-type RelativeSourceSelector = {
-    kind: "front" | "middle" | "rear" | "ordinal";
-    ordinal?: number;
-};
-
-type SourceGroup = {
-    file: number;
-    squares: Square[];
-};
-
-function disambiguatedSourceLabel(
-    position: XiangqiPosition,
-    from: Square,
-    role: XiangqiRole,
-    color: XiangqiColor,
-    format: Exclude<NotationMoveFormat, "coordinate">,
-): string | null {
-    const groups = ambiguousSourceGroups(position, role, color);
-    const group = groups.find((candidate) => candidate.squares.includes(from));
-    if (!group) return null;
-
-    const index = group.squares.indexOf(from);
-    const selector = sourceSelectorForIndex(index, group.squares.length);
-    if (!selector) return null;
-
-    if (format === "wxf") {
-        const selectorText =
-            selector.kind === "ordinal"
-                ? String(selector.ordinal)
-                : WXF_SELECTOR_LABELS[selector.kind];
-        return `${selectorText}${WXF_ROLE_LABELS[role]}`;
-    }
-
-    const selectorText =
-        selector.kind === "ordinal"
-            ? formatChineseNumber(selector.ordinal ?? index + 1, color)
-            : CHINESE_SELECTOR_LABELS[selector.kind];
-    return `${selectorText}${CHINESE_ROLE_LABELS[color][role]}`;
-}
-
-function ambiguousSourceGroups(
-    position: XiangqiPosition,
-    role: XiangqiRole,
-    color: XiangqiColor,
-): SourceGroup[] {
-    const byFile = new Map<number, Square[]>();
-    for (const [sq, piece] of position.board.entries()) {
-        if (piece.color !== color || piece.role !== role) continue;
-        const file = coords(sq).file;
-        byFile.set(file, [...(byFile.get(file) ?? []), sq]);
-    }
-
-    return [...byFile.entries()]
-        .map(([file, squares]) => ({
-            file,
-            squares: sortFrontToRear(squares, color),
-        }))
-        .filter((group) => group.squares.length > 1);
-}
-
-function sourceSelectorForIndex(index: number, count: number): RelativeSourceSelector | null {
-    if (count <= 1) return null;
-    if (count === 2) return { kind: index === 0 ? "front" : "rear" };
-    if (count === 3) {
-        if (index === 0) return { kind: "front" };
-        if (index === 1) return { kind: "middle" };
-        return { kind: "rear" };
-    }
-    if (index === 0) return { kind: "front" };
-    if (index === count - 1) return { kind: "rear" };
-    return { kind: "ordinal", ordinal: index + 1 };
-}
-
-function sortFrontToRear(squares: Square[], color: XiangqiColor): Square[] {
-    return [...squares].sort((a, b) => {
-        const rankA = coords(a).rank;
-        const rankB = coords(b).rank;
-        return color === "red" ? rankB - rankA : rankA - rankB;
-    });
-}
-
-const WXF_ROLE_LABELS: Record<XiangqiRole, string> = {
-    king: "K",
-    advisor: "A",
-    elephant: "E",
-    horse: "H",
-    rook: "R",
-    cannon: "C",
-    pawn: "P",
-};
-
-const CHINESE_ROLE_LABELS: Record<XiangqiColor, Record<XiangqiRole, string>> = {
-    red: {
-        king: "帅",
-        advisor: "仕",
-        elephant: "相",
-        horse: "马",
-        rook: "车",
-        cannon: "炮",
-        pawn: "兵",
-    },
-    black: {
-        king: "将",
-        advisor: "士",
-        elephant: "象",
-        horse: "马",
-        rook: "车",
-        cannon: "炮",
-        pawn: "卒",
-    },
-};
-
-const CHINESE_OP_LABELS: Record<"+" | "-" | "=", string> = {
-    "+": "进",
-    "-": "退",
-    "=": "平",
-};
-
-const CHINESE_SELECTOR_LABELS: Record<"front" | "middle" | "rear", string> = {
-    front: "前",
-    middle: "中",
-    rear: "后",
-};
-
-const WXF_SELECTOR_LABELS: Record<"front" | "middle" | "rear", string> = {
-    front: "+",
-    middle: ".",
-    rear: "-",
-};
-
-const CHINESE_NUMBER_LABELS = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
-const FULLWIDTH_DIGIT_LABELS = ["０", "１", "２", "３", "４", "５", "６", "７", "８", "９"];
-
-function formatChineseNumber(number: number, color: XiangqiColor): string {
-    if (color === "black") return FULLWIDTH_DIGIT_LABELS[number] ?? String(number);
-    return CHINESE_NUMBER_LABELS[number] ?? String(number);
 }
 
 export function parseGameNotation(text: string): ParsedNotation {
@@ -476,7 +299,7 @@ function parseRelativeNotationMove(
         .map(([sq]) => sq);
 
     if (relativeSelector) {
-        candidates = filterByRelativeSelector(candidates, relativeSelector, position.turn);
+        candidates = resolveSourceSelector(candidates, relativeSelector, role, position.turn);
     } else {
         const fileNumber = parseNumber(selector);
         if (!fileNumber) return null;
@@ -536,39 +359,12 @@ function parseSourceSelector(char: string, roleChar: string): RelativeSourceSele
     if (char === "中") return { kind: "middle" };
     if (char === "后" || char === "後") return { kind: "rear" };
     const ordinal = parseNumber(char);
-    if (ordinal && ordinal >= 2) return { kind: "ordinal", ordinal };
+    if (ordinal) return { kind: "ordinal", ordinal };
     return null;
 }
 
 function fileNumberToFile(number: number, color: XiangqiColor): number {
     return color === "red" ? 9 - number : number - 1;
-}
-
-function filterByRelativeSelector(
-    squares: Square[],
-    selector: RelativeSourceSelector,
-    color: XiangqiColor,
-): Square[] {
-    const byFile = new Map<number, Square[]>();
-    for (const sq of squares) {
-        const file = coords(sq).file;
-        byFile.set(file, [...(byFile.get(file) ?? []), sq]);
-    }
-
-    const result: Square[] = [];
-    for (const fileSquares of byFile.values()) {
-        if (fileSquares.length <= 1) continue;
-        const sorted = sortFrontToRear(fileSquares, color);
-        if (selector.kind === "front") result.push(sorted[0]);
-        if (selector.kind === "rear") result.push(sorted[sorted.length - 1]);
-        if (selector.kind === "middle" && sorted.length % 2 === 1)
-            result.push(sorted[Math.floor(sorted.length / 2)]);
-        if (selector.kind === "ordinal" && selector.ordinal) {
-            const square = sorted[selector.ordinal - 1];
-            if (square) result.push(square);
-        }
-    }
-    return result;
 }
 
 function matchesRelativeTarget(
