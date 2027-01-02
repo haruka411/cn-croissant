@@ -133,35 +133,26 @@ import {
   type XiangqiEvalChartPoint,
 } from "@/xiangqi/reportChart";
 import { useXiangqiStore } from "@/xiangqi/store";
+import {
+  getEngineResultForFen,
+  getLatestEngineLogs,
+  markEnginesStopped,
+  upsertEngineResult,
+  type XiangqiEngineAnalysis,
+  type XiangqiEngineLine,
+  type XiangqiEngineResult,
+  type XiangqiEngineResultsCache,
+} from "@/xiangqi/analysisState";
 import { XiangqiBoard } from "@/xiangqi/XiangqiBoard";
 import { customBoardImageUrl as getCustomBoardImageUrl } from "@/xiangqi/customBoardTheme";
 import { useCustomXiangqiPieces } from "@/xiangqi/customPieceTheme";
 
-type EngineLine = {
-  multipv: number;
-  depth: number;
-  nodes?: number;
-  score: string;
-  pv: string[];
-};
-
-type EngineAnalysis = {
-  engineName: string;
-  bestmove: string;
-  lines: EngineLine[];
-  logs: string[];
-};
+type EngineLine = XiangqiEngineLine;
+type EngineAnalysis = XiangqiEngineAnalysis;
 
 const EMPTY_XIANGQI_REPORT_SCORES: Record<string, string> = {};
 
-type EngineResult = {
-  fen: string;
-  requestId?: string;
-  loading: boolean;
-  progress?: number;
-  error?: string;
-  analysis?: EngineAnalysis;
-};
+type EngineResult = XiangqiEngineResult;
 
 type XiangqiAnalysisUpdate = {
   requestId: string;
@@ -180,12 +171,13 @@ type XiangqiAnalysisContextValue = {
   orderedEngines: LocalEngine[];
   reorderEngines: (sourceIndex: number, destinationIndex: number) => void;
   activeResults: Record<string, EngineResult>;
+  resultsCache: XiangqiEngineResultsCache;
   analysisFen: string;
   canAnalyzePosition: boolean;
   threatMode: boolean;
   setThreatMode: React.Dispatch<React.SetStateAction<boolean>>;
   pinnedEngineIds: string[];
-  playMove: (move: XiangqiMove) => void;
+  playMove: (move: XiangqiMove, options?: { sound?: boolean }) => void;
   getSettings: (engine: LocalEngine) => XiangqiEngineSettings;
   updateSettings: (
     engineId: string,
@@ -204,7 +196,7 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
   const setEvaluation = useSetAtom(xiangqiEvaluationAtom);
   const fen = useXiangqiStore((s) => s.currentNode().fen);
   const playMove = useXiangqiStore((s) => s.makeMove);
-  const [results, setResults] = useState<Record<string, EngineResult>>({});
+  const [resultsCache, setResultsCache] = useState<XiangqiEngineResultsCache>({});
   const [engineSettingsOverrides, setEngineSettingsOverrides] = useState<
     Record<string, XiangqiEngineSettings>
   >({});
@@ -286,15 +278,24 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
   );
 
   useEffect(() => {
+    return () => {
+      void stopXiangqiAnalysis();
+    };
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     if (activeEngines.length === 0 || !canAnalyzePosition) {
-      setResults({});
-      if (!canAnalyzePosition) {
-        void stopXiangqiAnalysis();
-      }
+      setResultsCache((previous) => markEnginesStopped(previous));
+      void stopXiangqiAnalysis();
       return;
     }
+
+    const activeIds = new Set(activeEngines.map((engine) => engine.id));
+    const inactiveIds = loadedEngines
+      .map((engine) => engine.id)
+      .filter((engineId) => !activeIds.has(engineId));
 
     const requestIds: Record<string, string> = Object.fromEntries(
       activeEngines.map((engine) => [engine.id, createAnalysisRequestId(engine.id)]),
@@ -308,16 +309,15 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
           if (payload.fen !== analysisFen) return;
           if (requestIds[payload.engineId] !== payload.requestId) return;
 
-          setResults((previous) => ({
-            ...previous,
-            [payload.engineId]: {
+          setResultsCache((previous) =>
+            upsertEngineResult(previous, payload.engineId, {
               fen: analysisFen,
               requestId: payload.requestId,
               loading: !payload.finished,
               progress: payload.progress,
               analysis: payload.analysis,
-            },
-          }));
+            }),
+          );
         },
       );
 
@@ -328,16 +328,17 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
 
       unlisten = removeListener;
 
-      setResults((previous) => {
-        const next = { ...previous };
+      setResultsCache((previous) => {
+        let next = inactiveIds.length > 0 ? markEnginesStopped(previous, inactiveIds) : previous;
         for (const engine of activeEngines) {
-          next[engine.id] = {
+          const existingForFen = getEngineResultForFen(next, engine.id, analysisFen);
+          next = upsertEngineResult(next, engine.id, {
             fen: analysisFen,
             requestId: requestIds[engine.id],
             loading: true,
-            progress: 0,
-            analysis: previous[engine.id]?.analysis,
-          };
+            progress: existingForFen?.progress ?? 0,
+            analysis: existingForFen?.analysis,
+          });
         }
         return next;
       });
@@ -345,16 +346,15 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
       for (const engine of activeEngines) {
         void startAnalysis(engine, analysisFen, requestIds[engine.id]).catch((error) => {
           if (cancelled) return;
-          setResults((previous) => ({
-            ...previous,
-            [engine.id]: {
+          setResultsCache((previous) =>
+            upsertEngineResult(previous, engine.id, {
               fen: analysisFen,
               requestId: requestIds[engine.id],
               loading: false,
               progress: 0,
               error: error instanceof Error ? error.message : String(error),
-            },
-          }));
+            }),
+          );
         });
       }
     })();
@@ -363,23 +363,31 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
       cancelled = true;
       unlisten?.();
     };
-  }, [activeEngines, analysisFen, canAnalyzePosition]);
+  }, [activeEngines, analysisFen, canAnalyzePosition, loadedEngines]);
+
+  const activeResults = useMemo<Record<string, EngineResult>>(() => {
+    const map: Record<string, EngineResult> = {};
+    for (const engine of loadedEngines) {
+      const result = getEngineResultForFen(resultsCache, engine.id, analysisFen);
+      if (result) {
+        map[engine.id] = result;
+      }
+    }
+    return map;
+  }, [analysisFen, loadedEngines, resultsCache]);
 
   useEffect(() => {
-    if (!showArrows) {
+    if (!showArrows || !canAnalyzePosition) {
       setEngineArrows([]);
       return;
     }
 
-    const activeOrderedEngines = orderedEngines
-      .map((engine) => activeEngines.find((candidate) => candidate.id === engine.id))
-      .filter((engine): engine is LocalEngine => !!engine);
     const arrows: XiangqiDrawShape[] = [];
-    for (const [index, engine] of [...activeOrderedEngines].reverse().entries()) {
+    for (const [index, engine] of [...orderedEngines].reverse().entries()) {
       const engineArrows = buildXiangqiEngineArrows(
-        results[engine.id]?.analysis?.lines ?? [],
+        activeResults[engine.id]?.analysis?.lines ?? [],
         ENGINE_ARROW_BRUSHES[
-          (activeOrderedEngines.length - 1 - index) % ENGINE_ARROW_BRUSHES.length
+          (orderedEngines.length - 1 - index) % ENGINE_ARROW_BRUSHES.length
         ],
         showConsecutiveArrows,
       );
@@ -391,31 +399,52 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
 
     setEngineArrows(arrows);
     return () => setEngineArrows([]);
-  }, [activeEngines, orderedEngines, results, setEngineArrows, showArrows, showConsecutiveArrows]);
+  }, [
+    activeResults,
+    canAnalyzePosition,
+    orderedEngines,
+    setEngineArrows,
+    showArrows,
+    showConsecutiveArrows,
+  ]);
 
   useEffect(() => {
-    if (activeEngines.length === 0 || !canAnalyzePosition) {
+    if (loadedEngines.length === 0 || !canAnalyzePosition) {
       setEvaluation(null);
       return () => setEvaluation(null);
     }
 
-    const engineResults = activeEngines.map((engine) => results[engine.id]);
-    const score = engineResults.find(
-      (result) => result?.fen === analysisFen && result.analysis?.lines[0]?.score,
-    )?.analysis?.lines[0]?.score;
+    const activeIds = new Set(activeEngines.map((engine) => engine.id));
+    const prioritizedEngines = [
+      ...orderedEngines.filter((engine) => activeIds.has(engine.id)),
+      ...orderedEngines.filter((engine) => !activeIds.has(engine.id)),
+    ];
+    const score = prioritizedEngines
+      .map((engine) => activeResults[engine.id])
+      .find((result) => result?.fen === analysisFen && result.analysis?.lines[0]?.score)
+      ?.analysis?.lines[0]?.score;
 
     if (score) {
       setEvaluation({ fen: analysisFen, pending: false, score });
       return () => setEvaluation(null);
     }
 
-    const pending = engineResults.some(
-      (result) => !result || result.fen !== analysisFen || result.loading,
-    );
+    const pending = activeEngines.some((engine) => {
+      const result = activeResults[engine.id];
+      return !result || result.fen !== analysisFen || result.loading;
+    });
     setEvaluation(pending ? { fen: analysisFen, pending: true, score: null } : null);
 
     return () => setEvaluation(null);
-  }, [activeEngines, analysisFen, canAnalyzePosition, results, setEvaluation]);
+  }, [
+    activeEngines,
+    activeResults,
+    analysisFen,
+    canAnalyzePosition,
+    loadedEngines.length,
+    orderedEngines,
+    setEvaluation,
+  ]);
 
   const context = useMemo<XiangqiAnalysisContextValue>(
     () => ({
@@ -427,7 +456,8 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
           reorderXiangqiEngines(await previous, sourceIndex, destinationIndex),
         );
       },
-      activeResults: results,
+      activeResults,
+      resultsCache,
       analysisFen,
       canAnalyzePosition,
       threatMode,
@@ -444,6 +474,7 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
         ),
     }),
     [
+      activeResults,
       analysisFen,
       canAnalyzePosition,
       effectiveLoadedEngines,
@@ -452,7 +483,7 @@ export function XiangqiAnalysisProvider({ children }: { children: React.ReactNod
       orderedEngines,
       pinnedEngineIds,
       playMove,
-      results,
+      resultsCache,
       setEngines,
       threatMode,
       updateEngineSettings,
@@ -500,6 +531,7 @@ function XiangqiAnalysisPanel() {
     orderedEngines,
     reorderEngines,
     activeResults,
+    resultsCache,
     analysisFen,
     canAnalyzePosition,
     threatMode,
@@ -582,7 +614,11 @@ function XiangqiAnalysisPanel() {
             flexDirection: "column",
           }}
         >
-          <XiangqiLogsPanel engines={loadedEngines} results={activeResults} />
+          <XiangqiLogsPanel
+            engines={loadedEngines}
+            resultsCache={resultsCache}
+            analysisFen={analysisFen}
+          />
         </Tabs.Panel>
       </Tabs>
     </Stack>
@@ -616,7 +652,7 @@ function XiangqiEnginesPanel({
   threatMode: boolean;
   pinnedEngineIds: string[];
   setThreatMode: React.Dispatch<React.SetStateAction<boolean>>;
-  playMove: (move: XiangqiMove) => void;
+  playMove: (move: XiangqiMove, options?: { sound?: boolean }) => void;
   onManage: () => void;
   getSettings: (engine: LocalEngine) => XiangqiEngineSettings;
   updateSettings: (
@@ -836,7 +872,7 @@ function EngineAnalysisCard({
   threatMode: boolean;
   pinned: boolean;
   color: string;
-  onPlay: (move: XiangqiMove) => void;
+  onPlay: (move: XiangqiMove, options?: { sound?: boolean }) => void;
   onManage: () => void;
   settings: XiangqiEngineSettings;
   setSettings: (updater: (previous: XiangqiEngineSettings) => XiangqiEngineSettings) => void;
@@ -846,10 +882,10 @@ function EngineAnalysisCard({
 }) {
   const { t } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const lines = result?.analysis?.lines ?? [];
+  const lines = canAnalyzePosition ? (result?.analysis?.lines ?? []) : [];
   const bestLine = lines[0];
   const expectedLines = Math.max(1, getNumericSetting(settings.settings, "MultiPV", 2));
-  const progress = Math.max(0, Math.min(result?.progress ?? 0, 100));
+  const progress = canAnalyzePosition ? Math.max(0, Math.min(result?.progress ?? 0, 100)) : 0;
   const isRunning = settings.enabled && canAnalyzePosition;
 
   return (
@@ -874,7 +910,7 @@ function EngineAnalysisCard({
           disabled={!canAnalyzePosition}
           onClick={() => {
             if (!canAnalyzePosition) return;
-            if (result?.loading) void stopXiangqiAnalysis(result.requestId);
+            if (settings.enabled && result?.requestId) void stopXiangqiAnalysis(result.requestId);
             setSettings((previous) => ({ ...previous, enabled: !previous.enabled }));
           }}
         >
@@ -891,13 +927,11 @@ function EngineAnalysisCard({
         <Metric
           label={t("Board.Analysis.Eval")}
           value={
-            settings.enabled
-              ? bestLine
-                ? formatXiangqiScore(bestLine.score)
-                : result?.loading
-                  ? "..."
-                  : "-"
-              : "-"
+            bestLine
+              ? formatXiangqiScore(bestLine.score)
+              : isRunning && result?.loading
+                ? "..."
+                : "-"
           }
         />
         <Metric label={t("Board.Analysis.Depth")} value={bestLine?.depth?.toString() ?? "-"} />
@@ -927,7 +961,7 @@ function EngineAnalysisCard({
             setSettings={setSettings}
             onManage={onManage}
             onStop={() => {
-              if (result?.loading) void stopXiangqiAnalysis(result.requestId);
+              if (result?.requestId) void stopXiangqiAnalysis(result.requestId);
               setSettings((previous) => ({ ...previous, enabled: false }));
             }}
           />
@@ -935,9 +969,9 @@ function EngineAnalysisCard({
       </Collapse>
 
       <Progress
-        value={isRunning ? progress : 0}
+        value={progress}
         animated={isRunning && !!result?.loading && progress < 100}
-        striped={isRunning && !!result?.loading && progress < 100}
+        striped={progress > 0 && progress < 100 && (!isRunning || !!result?.loading)}
         color={color}
         size="xs"
       />
@@ -1003,7 +1037,7 @@ function XiangqiAnalysisRow({
   line: EngineLine;
   fen: string;
   threatMode: boolean;
-  onPlay: (move: XiangqiMove) => void;
+  onPlay: (move: XiangqiMove, options?: { sound?: boolean }) => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -1018,10 +1052,14 @@ function XiangqiAnalysisRow({
 
   const playPv = useCallback(
     (ply: number) => {
+      const moves: XiangqiMove[] = [];
       for (const token of line.pv.slice(0, ply)) {
         const move = parseUciMove(token);
         if (!move) break;
-        onPlay(move);
+        moves.push(move);
+      }
+      for (const [index, move] of moves.entries()) {
+        onPlay(move, { sound: index === moves.length - 1 });
       }
     },
     [line.pv, onPlay],
@@ -1705,16 +1743,21 @@ function samePath(left: number[], right: number[]) {
 
 function XiangqiLogsPanel({
   engines,
-  results,
+  resultsCache,
+  analysisFen,
 }: {
   engines: LocalEngine[];
-  results: Record<string, EngineResult>;
+  resultsCache: XiangqiEngineResultsCache;
+  analysisFen: string;
 }) {
   const [engineId, setEngineId] = useState("");
   const selectedEngine = engines.find((engine) => engine.id === engineId) ?? engines[0];
   const logs = useMemo(
-    () => convertXiangqiLogs(results[selectedEngine?.id ?? ""]?.analysis?.logs ?? []),
-    [results, selectedEngine?.id],
+    () =>
+      convertXiangqiLogs(
+        getLatestEngineLogs(resultsCache, selectedEngine?.id ?? "", analysisFen),
+      ),
+    [analysisFen, resultsCache, selectedEngine?.id],
   );
 
   useEffect(() => {

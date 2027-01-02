@@ -3,6 +3,7 @@ import { useStore } from "zustand";
 import { createStore, type StateCreator, type StoreApi } from "zustand";
 import { persist } from "zustand/middleware";
 import { createDebouncedSessionStorage } from "@/state/store/debouncedStorage";
+import { playSound } from "@/utils/sound";
 import { exportGame, parseGameNotation, type NotationMoveFormat } from "./notation";
 import {
   defaultXiangqiHeaders,
@@ -23,6 +24,7 @@ import {
   makeFen,
   makeUciMove,
   parseFen,
+  parseUciMove,
   type GameNode,
   type XiangqiDrawShape,
   type XiangqiMove,
@@ -40,7 +42,10 @@ export interface XiangqiStoreState {
   currentNode: () => GameNode;
   getNode: (path: number[]) => GameNode | null;
 
-  makeMove: (move: XiangqiMove, options?: { mainline?: boolean; changePosition?: boolean }) => void;
+  makeMove: (
+    move: XiangqiMove,
+    options?: { mainline?: boolean; changePosition?: boolean; sound?: boolean },
+  ) => void;
   setShapes: (shapes: XiangqiDrawShape[]) => void;
   clearShapes: () => void;
   setFen: (fen: string) => void;
@@ -105,7 +110,8 @@ export function createXiangqiStore(id?: string): XiangqiStore {
     currentNode: () => safeNode(get().root, get().path),
     getNode: (path) => safeNodeOrNull(get().root, path),
 
-    makeMove: (move, options = {}) =>
+    makeMove: (move, options = {}) => {
+      const soundPayloads: { capture: boolean; check: boolean }[] = [];
       set((state) => {
         const root = cloneGameNode(state.root);
         const parentPath = state.path;
@@ -116,6 +122,10 @@ export function createXiangqiStore(id?: string): XiangqiStore {
           result = applyMove(position, move);
         } catch {
           return state;
+        }
+
+        if (options.sound !== false) {
+          soundPayloads.push({ capture: result.captured !== null, check: result.check });
         }
 
         const moveText = makeUciMove(move);
@@ -157,7 +167,12 @@ export function createXiangqiStore(id?: string): XiangqiStore {
           path: nextPath,
           dirty: true,
         };
-      }),
+      });
+      const played = soundPayloads[0];
+      if (played) {
+        playSound(played.capture, played.check);
+      }
+    },
 
     setShapes: (shapes) =>
       set((state) => {
@@ -196,12 +211,20 @@ export function createXiangqiStore(id?: string): XiangqiStore {
         return { ...state, root, dirty: true };
       }),
 
-    goToNext: () =>
+    goToNext: () => {
+      const soundPayloads: { capture: boolean; check: boolean }[] = [];
       set((state) => {
         const node = safeNode(state.root, state.path);
-        if (!node.children[0]) return state;
+        const child = node.children[0];
+        if (!child) return state;
+        soundPayloads.push(moveSoundInfo(node.fen, child.move, child.fen));
         return { ...state, path: [...state.path, 0] };
-      }),
+      });
+      const played = soundPayloads[0];
+      if (played) {
+        playSound(played.capture, played.check);
+      }
+    },
 
     goToPrevious: () => set((state) => ({ ...state, path: state.path.slice(0, -1) })),
 
@@ -473,4 +496,21 @@ function safePath(root: GameNode, path: number[]): number[] {
 
 function isPrefix(prefix: number[], path: number[]): boolean {
   return prefix.every((value, index) => path[index] === value);
+}
+
+function moveSoundInfo(
+  parentFen: string,
+  uci: string | null,
+  childFen: string,
+): { capture: boolean; check: boolean } {
+  try {
+    const parent = parseFen(parentFen);
+    const move = uci ? parseUciMove(uci) : null;
+    const capture = move ? parent.board.has(move.to) : false;
+    const child = parseFen(childFen);
+    const check = isInCheck(child, child.turn);
+    return { capture, check };
+  } catch {
+    return { capture: false, check: false };
+  }
 }

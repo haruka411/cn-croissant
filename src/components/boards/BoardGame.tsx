@@ -165,10 +165,13 @@ function BoardGame() {
       } catch {
         setFen(baseFen);
         gameStartPath.current = [];
-        for (const move of backendMoves) {
+        for (const [index, move] of backendMoves.entries()) {
           const parsed = parseUciMove(move.uci);
           if (parsed) {
-            makeXiangqiMove(parsed, { mainline: true });
+            makeXiangqiMove(parsed, {
+              mainline: true,
+              sound: index === backendMoves.length - 1,
+            });
           }
         }
         return;
@@ -177,10 +180,13 @@ function BoardGame() {
       if (baseNode.fen !== baseFen) {
         setFen(baseFen);
         gameStartPath.current = [];
-        for (const move of backendMoves) {
+        for (const [index, move] of backendMoves.entries()) {
           const parsed = parseUciMove(move.uci);
           if (parsed) {
-            makeXiangqiMove(parsed, { mainline: true });
+            makeXiangqiMove(parsed, {
+              mainline: true,
+              sound: index === backendMoves.length - 1,
+            });
           }
         }
         return;
@@ -203,11 +209,15 @@ function BoardGame() {
         localMoves.length < backendMoves.length &&
         localMoves.every((move, index) => move === backendMoves[index].uci);
       if (localIsBackendPrefix) {
+        const addedMoves = backendMoves.slice(localMoves.length);
         goToMove(pathAfterMoves(startPath, localMoves.length));
-        for (const move of backendMoves.slice(localMoves.length)) {
+        for (const [index, move] of addedMoves.entries()) {
           const parsed = parseUciMove(move.uci);
           if (parsed) {
-            makeXiangqiMove(parsed, { mainline: true });
+            makeXiangqiMove(parsed, {
+              mainline: true,
+              sound: index === addedMoves.length - 1,
+            });
           }
         }
         return;
@@ -222,10 +232,13 @@ function BoardGame() {
       }
 
       goToMove(startPath);
-      for (const move of backendMoves) {
+      for (const [index, move] of backendMoves.entries()) {
         const parsed = parseUciMove(move.uci);
         if (parsed) {
-          makeXiangqiMove(parsed, { mainline: true });
+          makeXiangqiMove(parsed, {
+            mainline: true,
+            sound: index === backendMoves.length - 1,
+          });
         }
       }
     },

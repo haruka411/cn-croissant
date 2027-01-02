@@ -51,7 +51,6 @@ import { useXiangqiStore } from "@/xiangqi/store";
 import { useCustomXiangqiPieces } from "@/xiangqi/customPieceTheme";
 import { customBoardImageUrl as getCustomBoardImageUrl } from "@/xiangqi/customBoardTheme";
 import { XiangqiBoard } from "@/xiangqi/XiangqiBoard";
-import { playSound } from "@/utils/sound";
 
 const BAR_HEIGHT = "1.9rem";
 const BOARD_GAP = "0.35rem";
@@ -216,9 +215,8 @@ function Board({ editingMode, viewOnly, boardRef, whiteTime, blackTime, onMove }
   function makeMove(move: XiangqiMove) {
     if (viewOnly && !editingMode) return;
 
-    let result;
     try {
-      result = applyMove(position, move);
+      applyMove(position, move);
     } catch {
       return;
     }
@@ -231,7 +229,6 @@ function Board({ editingMode, viewOnly, boardRef, whiteTime, blackTime, onMove }
 
     makeXiangqiMove(move);
     setSelected(null);
-    playSound(result.captured !== null, result.check);
     onMove?.(`${move.from}${move.to}`, position.turn);
   }
 
